@@ -286,7 +286,25 @@
   }
 
   function people(role) {
-    const rows = state.people.filter(function (person) {
+    const users = (state.users || []).filter(function (person) {
+      return norm(person.Active || "Yes").toLowerCase() !== "no" && person.DisplayName;
+    });
+    if (users.length) {
+      const rows = users.filter(function (person) {
+        if (!role) return true;
+        if (person.Role === role) return true;
+        if (role === "Project Coordinator") {
+          return /Lead|Head|Manager|Coordinator|CTO|COO|CEO|Operations|Incharge/i.test(person.Role || "");
+        }
+        if (role === "Store Keeper") {
+          return person.Role === "Store Incharge" || person.Role === "Production Head" || person.Department === "General Store";
+        }
+        return false;
+      }).map(function (person) { return person.DisplayName; });
+      if (role && !rows.length) return users.map(function (person) { return person.DisplayName; });
+      return rows;
+    }
+    const rows = (state.people || []).filter(function (person) {
       return norm(person.Active || "Yes").toLowerCase() !== "no";
     }).filter(function (person) {
       return !role || person.Role === role;
@@ -848,119 +866,35 @@
     return norm(val("webAppUrl") || (window.DRONE_DOC_CONFIG && window.DRONE_DOC_CONFIG.webAppUrl) || "");
   }
 
-  function gasRequest(action, payload) {
-    const url = cloudUrl();
-    return new Promise(function (resolve, reject) {
-      const cb = "droneDocCb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
-      const script = document.createElement("script");
-      let settled = false;
-      const timer = setTimeout(function () {
-        finish(new Error("The Google Sheet did not answer. In Apps Script choose Deploy, Manage deployments, edit the web app, and publish a new version of GoogleAppsScript.gs. Access must allow the people who open these forms."));
-      }, 25000);
-      function finish(err, data) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
-        if (script.parentNode) script.remove();
-        if (err) reject(err);
-        else resolve(data);
-      }
-      window[cb] = function (data) { finish(null, data); };
-      const body = Object.assign({
-        action: action,
-        token: window.DroneAuth ? DroneAuth.token() : ""
-      }, payload || {});
-      const params = new URLSearchParams();
-      params.set("callback", cb);
-      params.set("action", action);
-      params.set("payload", JSON.stringify(body));
-      const src = url + (url.indexOf("?") >= 0 ? "&" : "?") + params.toString();
-      if (src.length > 28000) {
-        finish(new Error("This form is too long to send in one step. Shorten the long text fields and save again."));
-        return;
-      }
-      script.onerror = function () {
-        finish(new Error("Google is asking for a sign-in, so this page cannot read the Sheet. In Apps Script choose Deploy, Manage deployments, edit the web app, set Execute as Me and Who has access to Anyone, then publish a new version of GoogleAppsScript.gs. Reload this page after that."));
-      };
-      script.src = src;
-      document.head.appendChild(script);
-    });
-  }
-
-  function bootScope_() {
-    if (KIND === "enquiry" || KIND === "requisition" || KIND === "pass" || KIND === "store" || KIND === "print3d" || KIND === "purchase") return KIND;
-    return "full";
-  }
-
-  function bootCacheKey_() {
-    const s = window.DroneAuth && DroneAuth.user();
-    return "droneDoc.boot." + ((s && s.userId) || "anon") + "." + bootScope_();
-  }
-
-  function readBootCache_() {
-    try {
-      const raw = sessionStorage.getItem(bootCacheKey_());
-      if (!raw) return null;
-      const pack = JSON.parse(raw);
-      if (!pack || !pack.at || !pack.data || !pack.data.ok) return null;
-      if (Date.now() - pack.at > 90000) return null;
-      return pack.data;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  function writeBootCache_(data) {
-    try {
-      sessionStorage.setItem(bootCacheKey_(), JSON.stringify({ at: Date.now(), data: data }));
-    } catch (err) { /* quota / private mode */ }
-  }
-
-  function applyCloudData_(data, statusText) {
-    if (data.session && window.DroneAuth) DroneAuth.writeSession(Object.assign(DroneAuth.readSession() || {}, data.session));
-    adoptState(data);
-    mode = "cloud";
-    workbook = null;
-    fileHandle = null;
-    afterMasterLoaded();
-    showBanner("");
-    setStatus(statusText || ("Connected" + (state.settings.CompanyName ? " · " + state.settings.CompanyName : "")));
-    if (window.DroneAuth) DroneAuth.decorateChrome();
-    writeBootCache_(data);
-  }
-
-  async function connectCloud(url, options) {
-    options = options || {};
+  async function connectCloud(url) {
     setVal("webAppUrl", url);
     try { localStorage.setItem("droneDoc.webAppUrl", url); } catch (err) { /* file pages may block storage */ }
-    const scope = options.scope || bootScope_();
-    const cached = options.force ? null : readBootCache_();
-    if (cached) {
-      applyCloudData_(cached, "Connected · cached. Reload for the latest.");
-      return;
-    }
-    if (window.DroneAuth) DroneAuth.showLoading("Connecting to cloud…");
+    DroneAuth.showLoading("Connecting to cloud…");
     try {
-      const data = await gasRequest("bootstrap", { scope: scope });
-      if (!data.ok) throw new Error(data.error || "Cloud connection failed.");
-      applyCloudData_(data);
+      const data = await DroneAuth.bootstrap(KIND);
+      if (!data) return;
+      adoptState(data);
+      mode = "cloud";
+      workbook = null;
+      fileHandle = null;
+      afterMasterLoaded();
+      showBanner("");
+      setStatus("Connected" + (state.settings.CompanyName ? " · " + state.settings.CompanyName : ""));
     } finally {
-      if (window.DroneAuth) DroneAuth.hideLoading();
+      DroneAuth.hideLoading();
     }
   }
 
   async function cloudSave(action, payload) {
-    if (window.DroneAuth) DroneAuth.showLoading("Saving…");
+    DroneAuth.showLoading("Saving…");
     try {
-      const data = await gasRequest(action, payload || {});
-      if (!data.ok) throw new Error(data.error || "Save failed.");
-      if (data.session && window.DroneAuth) DroneAuth.writeSession(Object.assign(DroneAuth.readSession() || {}, data.session));
+      const data = await DroneAuth.cloudRequest(action, payload, 45000);
+      DroneAuth.clearBootCache();
+      if (!DroneAuth.applySession(data.session || (data.data && data.data.session))) return null;
       adoptState(data.data || {});
-      writeBootCache_(Object.assign({}, state, { ok: true }));
       return data;
     } finally {
-      if (window.DroneAuth) DroneAuth.hideLoading();
+      DroneAuth.hideLoading();
     }
   }
 
@@ -1039,6 +973,7 @@
     const rows = (lines || []).slice();
     while (rows.length < 6) rows.push({});
     body.innerHTML = rows.map(function (line, index) { return lineRow(kind, line, index); }).join("");
+    DroneAuth.applyEditAccess(body);
     updateQty();
   }
 
@@ -1145,6 +1080,7 @@
     host.innerHTML = names.map(function (name) {
       return '<label><input type="checkbox" value="' + esc(name) + '"' + (chosen.has(name) ? " checked" : "") + "> " + esc(name) + "</label>";
     }).join("");
+    DroneAuth.applyEditAccess(host);
   }
 
   function selectedElectronics() {
@@ -1244,7 +1180,34 @@
     el.className = "stamp " + (value === "Approved" ? "approved" : value === "Pending" ? "pending" : value === "On hold" ? "hold" : "rejected");
   }
 
+  function checkProjectAccess() {
+    const key = KIND === "enquiry" ? previousId : val("EnquiryNo");
+    const project = key && findEnquiry(key);
+    const restricted = mode === "cloud" && project && project.CanEditProject === false && DroneAuth.can(KIND, "edit");
+    let warning = document.getElementById("projectAccessWarning");
+    const save = document.getElementById("btnSave");
+    if (restricted) {
+      if (!warning) {
+        warning = document.createElement("div");
+        warning.id = "projectAccessWarning";
+        warning.className = "access-notice noprint";
+        warning.setAttribute("role", "status");
+        document.querySelector(".toolbar").insertAdjacentElement("afterend", warning);
+      }
+      warning.textContent = "View only for this project. Select an assigned project or ask the project owner for access.";
+      warning.hidden = false;
+      save.disabled = true;
+      return false;
+    }
+    if (warning && !warning.hidden) {
+      warning.hidden = true;
+      save.disabled = !DroneAuth.can(KIND, "edit");
+    }
+    return true;
+  }
+
   function refreshChrome() {
+    checkProjectAccess();
     const s = state.settings || {};
     text("companyName", s.CompanyName || "AMOS");
     text("companyTagline", s.Tagline || "Drones & Related Electronics");
@@ -1770,6 +1733,7 @@
     const rows = (lines || []).slice();
     while (rows.length < 4) rows.push({});
     body.innerHTML = rows.map(function (line, index) { return poLineRow(line, index); }).join("");
+    DroneAuth.applyEditAccess(body);
     updatePoTotals();
   }
 
@@ -2003,6 +1967,11 @@
   }
 
   async function onSave() {
+    if (!checkProjectAccess()) return;
+    if (!DroneAuth.can(KIND, "edit")) {
+      setStatus("Your role cannot save changes to this form.", true);
+      return;
+    }
     const collected = page.collect();
     if (collected.error) {
       setStatus(collected.error, true);
@@ -2012,9 +1981,6 @@
     button.disabled = true;
     try {
       let result;
-      if (window.DroneAuth && !DroneAuth.can(KIND, "edit")) {
-        throw new Error("Your role can view this form but cannot save changes. Ask the project owner, coordinator, or store manager.");
-      }
       if (mode === "cloud") {
         const action = KIND === "enquiry" ? "saveEnquiry"
           : KIND === "requisition" ? "saveRequisition"
@@ -2028,6 +1994,7 @@
           previousId: previousId,
           previousEnquiryNo: previousEnquiryNo
         });
+        if (!data) return;
         result = data;
         page.fill(data.record, data.lines || []);
       } else if (workbook) {
@@ -2038,6 +2005,7 @@
         else if (KIND === "requisition") result = applyRequisition(collected.input, collected.lines, { previousId: previousId, previousEnquiryNo: previousEnquiryNo });
         else result = applyPass(collected.input, collected.lines, { previousId: previousId, previousEnquiryNo: previousEnquiryNo });
         await persistLocal();
+        DroneAuth.clearBootCache();
         page.fill(result.record, result.lines || []);
         if (mode !== "file") result.message += " A copy of the workbook was downloaded — replace the shared file with it, or use Open master Excel / Connect cloud so the original file updates.";
       } else {
@@ -2050,7 +2018,9 @@
     } catch (err) {
       setStatus(err.message || String(err), true);
     } finally {
-      button.disabled = false;
+      button.disabled = !DroneAuth.can(KIND, "edit");
+      if (!document.body.hidden) DroneAuth.decorateChrome();
+      checkProjectAccess();
     }
   }
 
@@ -2126,7 +2096,7 @@
     });
     document.getElementById("btnReload").addEventListener("click", async function () {
       try {
-        if (mode === "cloud") await connectCloud(cloudUrl(), { force: true });
+        if (mode === "cloud" || (mode === "none" && cloudUrl())) await connectCloud(cloudUrl());
         else if (fileHandle) await readHandle(fileHandle);
         else throw new Error("Nothing is connected yet.");
       } catch (err) {
@@ -2181,7 +2151,7 @@
   }
 
   async function startup() {
-    if (window.DroneAuth && !DroneAuth.requireLogin()) return;
+    if (!window.DroneAuth || !DroneAuth.requireLogin()) return;
     applyTeamMode();
     bindCommon();
     if (KIND === "enquiry") bootEnquiry();
@@ -2212,6 +2182,10 @@
         cloudError = err.message || String(err);
         setStatus(cloudError, true);
       }
+    }
+    if (cfg.teamMode) {
+      showBanner(cloudError || "Cloud is not configured. Check Settings and reload.");
+      return;
     }
     try {
       const response = await fetch("Drone_Project_Master.xlsx");

@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>My project work</title>
   <link rel="stylesheet" href="assets/doc.css">
+  <style>
+    .picker label, .picker select { width: 100%; }
+    .declaration { padding: 10px 0; border-bottom: 1px solid #c5ced6; font-size: 14px; }
+    .declaration p { margin: 4px 0; white-space: pre-wrap; }
+    .declaration strong { color: #785000; }
+    .declaration strong[data-status="Approved"] { color: #166534; }
+    .declaration strong[data-status="Rejected"] { color: #9b2525; }
+    .page button.rowbtn { padding: 9px 14px; border-radius: 8px; background: var(--amos-navy); color: white; font-size: 13px; }
+    .page :disabled { opacity: .55; cursor: not-allowed; }
+    .warning { color: #8c3f00; font-size: 13px; }
+  </style>
 </head>
 <body data-doc="workreport">
   <div class="toolbar noprint">
@@ -13,15 +24,16 @@
     <a href="08_My_Work.html" aria-current="page">My work</a>
     <a href="09_Project_Pack.html">Project pack</a>
     <button type="button" id="btnReload">Reload</button>
-    <button type="button" class="primary save-btn" id="btnSubmitWork">Submit for authorization</button>
+    <button type="button" class="primary save-btn" id="btnSubmitWork" data-role-edit="workreport" disabled>Submit for authorization</button>
     <input id="webAppUrl" type="hidden">
-    <span class="status" id="status"></span>
+    <span class="status" id="status" role="status"></span>
   </div>
 
   <details class="help noprint" open>
-    <summary>Your assigned project work</summary>
-    <p>Work is assigned by your reporting manager against a project name. Complete the task, add remarks, and submit. The manager authorizes complete / not complete. Status syncs into the project pack.</p>
+    <summary>Daily reporting and project work</summary>
+    <p>Save your daily plan and end-of-day update separately. Declare new work for your manager to review. For assigned work, select a task, enter completion remarks and choose Submit for authorization.</p>
   </details>
+  <div class="banner noprint" id="banner" role="alert" hidden></div>
 
   <form id="docForm" autocomplete="off">
     <article class="page">
@@ -39,6 +51,36 @@
         </div>
       </header>
 
+      <section class="section">
+        <h2>Today <time id="dailyDate"></time></h2>
+        <p class="warning" id="dailyWarning" role="status" hidden></p>
+        <div class="g2">
+          <div>
+            <label class="f"><span>Daily plan · by 10 AM IST</span><textarea id="DailyPlan" rows="4" maxlength="2000" placeholder="What do you plan to accomplish today?" disabled></textarea></label>
+            <button type="button" class="rowbtn noprint" id="btnPlan" data-role-edit="workreport" disabled>Save plan</button>
+            <span class="note" id="planStatus" role="status"></span>
+          </div>
+          <div>
+            <label class="f"><span>End-of-day update · by 7 PM IST</span><textarea id="DailyUpdate" rows="4" maxlength="2000" placeholder="What did you complete? Any blockers?" disabled></textarea></label>
+            <button type="button" class="rowbtn noprint" id="btnEod" data-role-edit="workreport" disabled>Save EOD update</button>
+            <span class="note" id="updateStatus" role="status"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section noprint">
+        <h2>Declare new work</h2>
+        <p class="warning" id="declareWarning" role="status" hidden></p>
+        <div class="g2">
+          <label class="f"><span>Project / enquiry</span><select id="DeclareEnquiryNo" disabled></select></label>
+          <label class="f"><span>Deadline</span><input type="date" id="DeclareDueDate" disabled></label>
+          <label class="f span2"><span>Task title</span><input id="DeclareTaskTitle" maxlength="200" placeholder="Short work title" disabled></label>
+          <label class="f span2"><span>Details</span><textarea id="DeclareTaskDetail" rows="3" placeholder="What work are you proposing?" disabled></textarea></label>
+        </div>
+        <button type="button" class="rowbtn" id="btnDeclare" data-role-edit="workreport" disabled>Submit for manager approval</button>
+        <p class="note">Your manager’s approval adds the task to your assignments. Track the decision under My declarations.</p>
+      </section>
+
       <div class="picker noprint">
         <label>Select assignment
           <select id="existingDoc"></select>
@@ -54,6 +96,7 @@
 
       <section class="section">
         <h2>Task</h2>
+        <p class="note" id="assignmentWarning" role="status" hidden></p>
         <div class="g2">
           <label class="f"><span>Department</span><input id="Department" readonly></label>
           <label class="f"><span>Process stage</span><input id="ProcessStage" readonly></label>
@@ -61,7 +104,7 @@
           <label class="f"><span>Assigned by</span><input id="AssignedByName" readonly></label>
           <label class="f span2"><span>Task title</span><input id="TaskTitle" readonly></label>
           <label class="f span2"><span>Task detail</span><textarea id="TaskDetail" rows="3" readonly></textarea></label>
-          <label class="f span2"><span>Your remarks (required to submit)</span><textarea id="AssigneeRemarks" rows="3" placeholder="What you completed / blockers"></textarea></label>
+          <label class="f span2"><span>Your remarks (required to submit)</span><textarea id="AssigneeRemarks" rows="3" placeholder="What you completed / blockers" disabled></textarea></label>
           <label class="f"><span>Manager decision</span><input id="ManagerDecision" readonly></label>
           <label class="f"><span>Manager remarks</span><input id="ManagerRemarks" readonly></label>
         </div>
@@ -69,12 +112,19 @@
 
       <section class="section">
         <h2>All my assignments</h2>
-        <table class="dash-table">
-          <thead>
-            <tr><th>Work</th><th>Project</th><th>Task</th><th>Stage</th><th>Status</th><th>Manager</th></tr>
-          </thead>
-          <tbody id="myWorkBody"></tbody>
-        </table>
+        <div class="table-wrap">
+          <table class="dash-table">
+            <thead>
+              <tr><th>Work</th><th>Project</th><th>Task</th><th>Stage</th><th>Status</th><th>Manager</th></tr>
+            </thead>
+            <tbody id="myWorkBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>My declarations</h2>
+        <div id="myDeclarations" aria-live="polite"></div>
       </section>
     </article>
   </form>

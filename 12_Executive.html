@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AMOS Executive Operations</title>
+  <link rel="stylesheet" href="assets/doc.css">
+  <link rel="stylesheet" href="assets/executive.css">
+</head>
+<body data-doc="executive">
+  <div class="toolbar noprint">
+    <a href="00_Dashboard.html">Dashboard</a>
+    <a href="12_Executive.html" aria-current="page">Executive</a>
+    <button type="button" id="btnReload">Reload</button>
+    <input id="webAppUrl" type="hidden">
+    <span class="status" id="status" role="status"></span>
+  </div>
+
+  <main class="dash executive" id="workspace" hidden>
+    <header class="letterhead dash-letterhead">
+      <img alt="AMOS" src="assets/company-logo.jpg">
+      <div class="who">
+        <div class="kicker">AMOS · Private</div>
+        <h1>Executive operations</h1>
+      </div>
+      <div class="identity">
+        <strong id="businessDate"></strong>
+        <div id="userLine"></div>
+      </div>
+    </header>
+
+    <div class="dash-grid" id="metrics" aria-label="Portfolio totals"></div>
+    <nav class="dash-views" aria-label="Executive views">
+      <button type="button" class="dash-view-btn on" aria-controls="register" aria-pressed="true">Activities &amp; proposals</button>
+      <button type="button" class="dash-view-btn" aria-controls="approvals" aria-pressed="false">Project approvals</button>
+      <button type="button" class="dash-view-btn" aria-controls="daily" aria-pressed="false">Daily team reports</button>
+    </nav>
+
+    <section class="board" id="register" aria-labelledby="registerTitle">
+      <div class="heading">
+        <div>
+          <h2 id="registerTitle">Activities &amp; proposals</h2>
+          <div class="muted" id="itemCount" aria-live="polite"></div>
+        </div>
+        <div class="actions" id="newActions" hidden>
+          <button type="button" data-new="Activity">+ Activity</button>
+          <button type="button" class="primary" data-new="Proposal">+ Proposal</button>
+        </div>
+      </div>
+      <div class="filters" id="filters">
+        <label>Search<input type="search" id="search" placeholder="Title, project, owner or notes"></label>
+        <label>Type<select id="kindFilter">
+          <option value="">All types</option><option>Activity</option><option>Proposal</option>
+        </select></label>
+        <label>Owner<select id="ownerFilter"></select></label>
+        <label>Status<select id="statusFilter"></select></label>
+        <label>Deadline<select id="dueFilter">
+          <option value="">All dates</option><option>Overdue</option><option>Due today</option><option>Upcoming</option>
+        </select></label>
+        <button type="button" id="clearFilters">Reset</button>
+      </div>
+      <div class="records" id="items"></div>
+    </section>
+
+    <section class="board" id="approvals" aria-labelledby="approvalTitle" hidden>
+      <div class="heading">
+        <div>
+          <h2 id="approvalTitle">Project approvals</h2>
+          <div class="muted">Approve one gate at a time. Only approved gates count towards progress.</div>
+        </div>
+        <label>Project<select id="gateProject"></select></label>
+      </div>
+      <div id="projectSummary" aria-live="polite"></div>
+      <div class="gate-layout">
+        <ol id="gateList"></ol>
+        <form id="gateForm" autocomplete="off" hidden>
+          <div class="kicker">Next approval</div>
+          <h3 id="nextGate"></h3>
+          <label>Evidence or notes
+            <textarea id="evidence" rows="5" maxlength="1000" placeholder="What did you verify? Include a document reference if available." required></textarea>
+          </label>
+          <button type="submit" class="primary">Review &amp; approve</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="board" id="daily" aria-labelledby="dailyTitle" hidden>
+      <div class="heading">
+        <div>
+          <h2 id="dailyTitle">Daily team reports</h2>
+          <div class="muted" id="reportCount" aria-live="polite"></div>
+        </div>
+        <div class="actions">
+          <label>Search team<input type="search" id="teamSearch" placeholder="Person or department"></label>
+          <label>Submission<select id="reportFilter">
+            <option value="">All reports</option><option>Missing plan</option><option>Missing EOD</option><option>Both submitted</option>
+          </select></label>
+        </div>
+      </div>
+      <div class="records" id="reports"></div>
+    </section>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editTitle">
+    <form id="itemForm" autocomplete="off">
+      <div class="kicker">Executive operations</div>
+      <h2 id="editTitle"></h2>
+      <div class="fields">
+        <label class="full">Title<input id="title" required maxlength="180" autofocus></label>
+        <label>Owner<select id="owner" required></select></label>
+        <label>Deadline<input type="date" id="due" required></label>
+        <label>Status<select id="itemStatus" required></select></label>
+        <label id="amountField">Proposal value (INR)<input id="amount" type="number" min="0" step="0.01" inputmode="decimal" required></label>
+        <label class="full">Project (optional)<select id="project"></select></label>
+        <label class="full">Notes (optional)<textarea id="notes" rows="4" maxlength="1000"></textarea></label>
+      </div>
+      <p id="editMessage" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="cancel">Cancel</button>
+        <button type="submit" class="primary" id="saveItem">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="assets/cloud-config.js"></script>
+  <script src="assets/auth.js"></script>
+  <script src="assets/executive.js"></script>
+</body>
+</html>

@@ -43,38 +43,6 @@
     }
     function hideLoading() { DroneAuth.hideLoading(); }
 
-    function gasRequest(action, payload) {
-      var url = (box.value || "").trim();
-      if (!url) return Promise.reject(new Error("Cloud is not configured. Open Connection settings."));
-      return new Promise(function (resolve, reject) {
-        var cb = "droneDocCb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
-        var script = document.createElement("script");
-        var settled = false;
-        var timer = setTimeout(function () {
-          finish(new Error("Cloud did not answer. Ask your coordinator to publish a new Apps Script version (access = Anyone)."));
-        }, 25000);
-        function finish(err, data) {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          try { delete window[cb]; } catch (e) { window[cb] = undefined; }
-          if (script.parentNode) script.remove();
-          if (err) reject(err); else resolve(data);
-        }
-        window[cb] = function (data) { finish(null, data); };
-        var params = new URLSearchParams();
-        var body = Object.assign({ action: action }, payload || {});
-        params.set("callback", cb);
-        params.set("action", action);
-        params.set("payload", JSON.stringify(body));
-        script.onerror = function () {
-          finish(new Error("Could not reach the cloud service. Check Connection settings."));
-        };
-        script.src = url + (url.indexOf("?") >= 0 ? "&" : "?") + params.toString();
-        document.head.appendChild(script);
-      });
-    }
-
     document.getElementById("loginForm").addEventListener("submit", async function (event) {
       event.preventDefault();
       var err = document.getElementById("err");
@@ -82,14 +50,14 @@
       showLoading("Signing you in and loading access rights…");
       try {
         localStorage.setItem("droneDoc.webAppUrl", box.value.trim());
-        var data = await gasRequest("login", {
+        var data = await DroneAuth.cloudRequest("login", {
           username: document.getElementById("username").value.trim(),
           password: document.getElementById("password").value
         });
         if (!data.ok) throw new Error(data.error || "Login failed.");
         DroneAuth.writeSession(data.session);
         var next = new URLSearchParams(location.search).get("next") || "00_Dashboard.html";
-        location.href = next;
+        location.href = /^\d\d_[A-Za-z0-9_]+\.html$/.test(next) ? next : "00_Dashboard.html";
       } catch (ex) {
         err.textContent = ex.message || String(ex);
         hideLoading();

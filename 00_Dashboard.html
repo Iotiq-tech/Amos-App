@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AMOS Management Dashboard</title>
   <link rel="stylesheet" href="assets/doc.css">
+  <style>
+    [hidden] { display: none !important; }
+    .proj-progress-meta span:last-child { text-align: right; }
+    .proj-progress small { color: #3e4c5a; overflow-wrap: anywhere; }
+  </style>
 </head>
 <body data-doc="dashboard">
   <div class="toolbar noprint">
@@ -21,10 +26,10 @@
     <button type="button" id="btnReload">Reload</button>
     <input id="webAppUrl" type="hidden">
     <button type="button" id="btnCloud" hidden>Connect cloud</button>
-    <span class="status" id="status"></span>
+    <span class="status" id="status" role="status"></span>
   </div>
 
-  <div class="dash">
+  <div class="dash" hidden>
     <header class="letterhead dash-letterhead">
       <img id="companyLogo" alt="Company logo" src="assets/company-logo.jpg">
       <div class="who">
@@ -79,15 +84,16 @@
 
     <section class="section tile-glow dash-panel" data-panel="projects" style="margin-bottom:16px">
       <h2>Projects in process</h2>
+      <p class="note" id="gateLegend">Progress: enquiry approved 12% · POC two stages 25% · flight quality two stages 25% · BOM and design release 25% · delivery and billing 13%.</p>
       <table class="dash-table">
         <thead>
-          <tr><th>Project</th><th>Enquiry</th><th>Title</th><th>Owner</th><th>Stage</th><th>Progress</th><th>Status</th><th>Open</th></tr>
+          <tr><th>Project</th><th>Enquiry</th><th>Title</th><th>Owner</th><th>Stage</th><th>Approval progress</th><th>Status</th><th>Open</th></tr>
         </thead>
         <tbody id="projectBody"></tbody>
       </table>
     </section>
 
-    <section class="section tile-glow" style="margin-bottom:16px">
+    <section class="section tile-glow" id="pendingPanel" style="margin-bottom:16px">
       <h2>Waiting on people</h2>
       <table class="dash-table">
         <thead>

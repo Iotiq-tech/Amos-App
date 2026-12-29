@@ -5,17 +5,10 @@
   if (!window.DroneAuth || !DroneAuth.requireLogin()) return;
 
   var KIND = document.body.dataset.doc;
-  var state = {
-    settings: {},
-    enquiries: [],
-    users: [],
-    workAssignments: [],
-    projectPacks: [],
-    trail: [],
-    lists: {}
-  };
+  var state = { daily: {} };
   var current = null;
-  var suppress = false;
+  var ready = false;
+  var busy = false;
 
   function esc(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, function (ch) {
@@ -31,54 +24,24 @@
     var el = document.getElementById(id);
     if (el) el.value = value == null ? "" : String(value);
   }
+  function warn(id, message) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message || "";
+    el.hidden = !message;
+  }
   function setStatus(msg, bad) {
     var el = document.getElementById("status");
     if (!el) return;
     el.textContent = msg || "";
     el.title = msg || "";
     el.classList.toggle("bad", !!bad);
-  }
-  function cloudUrl() {
-    var box = document.getElementById("webAppUrl");
-    return ((box && box.value) || (window.DRONE_DOC_CONFIG && window.DRONE_DOC_CONFIG.webAppUrl) || "").trim();
+    warn("banner", bad ? msg : "");
   }
   function today() {
     var d = new Date();
     var p = function (n) { return String(n).padStart(2, "0"); };
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
-  }
-
-  function gasRequest(action, payload) {
-    var url = cloudUrl();
-    if (!url) return Promise.reject(new Error("Cloud is not configured. Open Settings."));
-    return new Promise(function (resolve, reject) {
-      var cb = "droneWorkCb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
-      var script = document.createElement("script");
-      var settled = false;
-      var timer = setTimeout(function () {
-        finish(new Error("Cloud did not answer. Redeploy Apps Script."));
-      }, 45000);
-      function finish(err, data) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
-        if (script.parentNode) script.remove();
-        if (err) reject(err); else resolve(data);
-      }
-      window[cb] = function (data) {
-        if (data && data.ok === false) finish(new Error(data.error || "Request failed"));
-        else finish(null, data);
-      };
-      var body = Object.assign({ action: action, token: DroneAuth.token() }, payload || {});
-      var params = new URLSearchParams();
-      params.set("callback", cb);
-      params.set("action", action);
-      params.set("payload", JSON.stringify(body));
-      script.onerror = function () { finish(new Error("Could not reach cloud.")); };
-      script.src = url + (url.indexOf("?") >= 0 ? "&" : "?") + params.toString();
-      document.head.appendChild(script);
-    });
   }
 
   function listValues(name, fallback) {
@@ -129,63 +92,85 @@
   }
 
   function applyEnquiry(enquiryNo) {
-    var enq = (state.enquiries || []).find(function (row) { return row.EnquiryNo === enquiryNo; });
+    var enq = state.enquiries.find(function (row) { return norm(row.EnquiryNo) === enquiryNo; });
     setVal("ProjectNo", enq ? enq.ProjectNo : "");
     setVal("ProjectTitle", enq ? enq.ProjectTitle : "");
-    if (enq && document.getElementById("Department") && !val("Department")) {
-      setVal("Department", enq.Department || "Projects");
-    }
+  }
+
+  function projectLabel(row) {
+    return [row.EnquiryNo, row.ProjectNo, row.ProjectTitle].map(norm).filter(Boolean).join(" — ");
   }
 
   function fillCommon() {
-    var enqOpts = [{ value: "", label: "Select project / enquiry" }].concat((state.enquiries || []).map(function (row) {
-      return { value: row.EnquiryNo, label: row.EnquiryNo + " — " + (row.ProjectTitle || row.ProjectNo) };
+    var enqOpts = [{ value: "", label: "Select project / enquiry" }].concat(state.enquiries.map(function (row) {
+      return { value: norm(row.EnquiryNo), label: projectLabel(row) };
     }));
-    fillSelect("EnquiryNo", enqOpts, val("EnquiryNo"));
-    var depts = listValues("Department", ["HR & Operation", "General Store", "Production", "R&D-UAV", "DESIGN", "R&D-IOT"]).map(function (v) {
-      return { value: v, label: v };
-    });
-    fillSelect("Department", depts, val("Department") || "Production");
-    fillSelect("OwningDepartment", depts, val("OwningDepartment") || val("Department") || "Production");
-    fillSelect("RequestingDepartment", depts, val("RequestingDepartment") || val("Department") || "Production");
-    fillSelect("ProcessStage", listValues("ProcessStage", ["Enquiry", "Store requisition", "Outside test pass", "POC", "Pilot", "Full production", "Testing"]).map(function (v) {
-      return { value: v, label: v };
-    }), val("ProcessStage") || "Enquiry");
+    fillSelect("EnquiryNo", enqOpts);
+    fillSelect("DeclareEnquiryNo", enqOpts);
+    if (KIND !== "workassign") return;
+    var allDepts = listValues("Department").map(norm).filter(Boolean);
+    var owning = assignableDepartments();
+    fillSelect("OwningDepartment", [{ value: "", label: "Select department" }].concat(owning.map(function (dept) {
+      return { value: dept, label: dept };
+    })));
+    fillSelect("RequestingDepartment", [{ value: "", label: "Select department" }].concat((allDepts.length ? allDepts : owning).map(function (dept) {
+      return { value: dept, label: dept };
+    })));
+    fillSelect("ProcessStage", listValues("ProcessStage", ["Enquiry", "Store requisition", "Outside test pass", "POC", "Pilot", "Full production", "Testing"]));
     fillSelect("ManagerDecision", [
       { value: "Pending", label: "Pending" },
       { value: "Approved", label: "Approved (complete)" },
       { value: "Rejected", label: "Rejected (not complete)" }
     ], val("ManagerDecision") || "Pending");
-    var users = (state.users || []).filter(function (row) {
-      return String(row.Active || "Yes").toLowerCase() !== "no";
-    });
-    fillSelect("AssignedToUserId", [{ value: "", label: "Select user" }].concat(users.map(function (row) {
-      return { value: row.UserId, label: row.DisplayName + " (" + row.Role + ")" };
-    })), val("AssignedToUserId"));
-    var dl = document.getElementById("peopleAll");
-    if (dl) {
-      dl.innerHTML = users.map(function (row) {
-        return '<option value="' + esc(row.DisplayName) + '"></option>';
-      }).join("");
-    }
   }
 
-  function blankAssign() {
-    suppress = true;
+  function assignableDepartments() {
+    var seen = [];
+    (state.users || []).forEach(function (row) {
+      var dept = norm(row.Department);
+      if (dept && row.CanAssign === true && norm(row.UserId) && norm(row.Active).toLowerCase() === "yes" && seen.indexOf(dept) < 0) {
+        seen.push(dept);
+      }
+    });
+    return seen;
+  }
+
+  function departmentUsers() {
+    var owner = val("OwningDepartment");
+    return (state.users || []).filter(function (row) {
+      return owner && norm(row.Department) === owner && row.CanAssign === true &&
+        norm(row.UserId) && norm(row.Active).toLowerCase() === "yes";
+    });
+  }
+
+  function fillAssignees(keepId) {
+    var owner = val("OwningDepartment");
+    var users = departmentUsers();
+    fillSelect("AssignedToUserId", [{ value: "", label: "Select user" }].concat(users.map(function (row) {
+      return { value: norm(row.UserId), label: [row.DisplayName, row.Role, row.UserId].filter(Boolean).join(" · ") };
+    })), norm(keepId));
+    warn("assigneeWarning", !owner ? "Select the owning department to see eligible users." :
+      !users.length ? "No eligible staff here. Ask the owning manager to assign this work or check ReportsTo with HR." :
+      keepId && !val("AssignedToUserId") ? "The previous assignee is unavailable in this department. Select an active user." : "");
+  }
+
+  function syncRequestingDepartment() {
+    if (val("CrossDeptRequest") !== "Yes") setVal("RequestingDepartment", val("OwningDepartment"));
+    else if (val("RequestingDepartment") === val("OwningDepartment")) setVal("RequestingDepartment", "");
+  }
+
+  function blankAssign(enquiryNo) {
     current = null;
     var s = DroneAuth.user() || {};
     setVal("WorkId", "");
-    setVal("EnquiryNo", "");
-    setVal("ProjectNo", "");
-    setVal("ProjectTitle", "");
-    setVal("Department", "Production");
-    setVal("OwningDepartment", "Production");
-    setVal("RequestingDepartment", "Production");
+    setVal("EnquiryNo", enquiryNo || "");
+    applyEnquiry(val("EnquiryNo"));
+    setVal("OwningDepartment", "");
     setVal("CrossDeptRequest", "No");
-    setVal("ProcessStage", "Enquiry");
-    setVal("DueDate", today());
-    setVal("AssignedToUserId", "");
-    setVal("AssignedToName", "");
+    syncRequestingDepartment();
+    fillAssignees("");
+    setVal("ProcessStage", listValues("ProcessStage", ["Enquiry"])[0]);
+    setVal("DueDate", state.today || today());
     setVal("AssignedByName", s.displayName || "");
     setVal("TaskTitle", "");
     setVal("TaskDetail", "");
@@ -193,59 +178,64 @@
     setVal("ManagerDecision", "Pending");
     setVal("ManagerRemarks", "");
     setVal("AssigneeRemarks", "");
-    fillCommon();
-    suppress = false;
     paintChrome();
     renderAssignTable();
+    updateControls();
   }
 
   function fillRecord(record) {
-    if (!record) return;
-    suppress = true;
-    current = record;
-    ["WorkId", "EnquiryNo", "ProjectNo", "ProjectTitle", "Department", "OwningDepartment", "RequestingDepartment",
-      "CrossDeptRequest", "ProcessStage", "DueDate", "AssignedToUserId", "AssignedToName", "AssignedByName", "TaskTitle",
+    if (!record && KIND === "workassign") return blankAssign();
+    current = record || null;
+    record = record || {};
+    ["WorkId", "EnquiryNo", "ProjectNo", "ProjectTitle", "RequestingDepartment",
+      "CrossDeptRequest", "ProcessStage", "DueDate", "AssignedByName", "TaskTitle",
       "TaskDetail", "Status", "ManagerDecision", "ManagerRemarks", "AssigneeRemarks"].forEach(function (id) {
-      setVal(id, record[id] != null ? record[id] : "");
+      setVal(id, record[id]);
     });
-    fillCommon();
-    setVal("EnquiryNo", record.EnquiryNo || "");
-    setVal("AssignedToUserId", record.AssignedToUserId || "");
-    setVal("ManagerDecision", record.ManagerDecision || "Pending");
-    suppress = false;
+    var owner = norm(record.OwningDepartment) || norm(record.Department);
+    setVal("Department", owner);
+    if (KIND === "workassign") {
+      var owning = document.getElementById("OwningDepartment");
+      if (owning && owner && !Array.prototype.some.call(owning.options, function (opt) { return opt.value === owner; })) {
+        owning.add(new Option(owner, owner));
+      }
+      setVal("OwningDepartment", owner);
+      setVal("CrossDeptRequest", record.CrossDeptRequest || "No");
+      syncRequestingDepartment();
+      fillAssignees(record.AssignedToUserId);
+      setVal("ManagerDecision", record.ManagerDecision || "Pending");
+    }
     paintChrome();
     renderAssignTable();
     renderMyTable();
+    updateControls();
   }
 
   function renderAssignTable() {
     var body = document.getElementById("assignBody");
     if (!body) return;
+    document.getElementById("packNote").textContent = "Project PPT syncs to Google Drive when you save or authorize.";
     var projectNo = val("ProjectNo");
     var rows = (state.workAssignments || []).filter(function (row) {
       return !projectNo || row.ProjectNo === projectNo;
     });
     body.innerHTML = rows.map(function (row) {
       return "<tr data-work=\"" + esc(row.WorkId) + "\"><td>" + esc(row.WorkId) + "</td><td>" + esc(row.TaskTitle) +
-        "</td><td>" + esc(row.AssignedToName) + "</td><td>" + esc(row.Department) + "</td><td>" + esc(row.ProcessStage) +
+        "</td><td>" + esc(row.AssignedToName) + "</td><td>" + esc(row.OwningDepartment || row.Department) + "</td><td>" + esc(row.ProcessStage) +
         "</td><td>" + esc(row.Status) + "</td><td>" + esc(row.ManagerDecision || "Pending") + "</td></tr>";
     }).join("") || '<tr><td colspan="7">No assignments yet for this project.</td></tr>';
     var existing = document.getElementById("existingDoc");
     if (existing) {
       fillSelect("existingDoc", [{ value: "", label: "New / select" }].concat(rows.map(function (row) {
         return { value: row.WorkId, label: row.WorkId + " — " + row.TaskTitle };
-      })), current && current.WorkId);
+      })), current ? current.WorkId : "");
     }
   }
 
   function renderMyTable() {
     var body = document.getElementById("myWorkBody");
     if (!body) return;
-    var s = DroneAuth.user() || {};
-    var rows = (state.workAssignments || []).filter(function (row) {
-      return String(row.AssignedToUserId) === String(s.userId) ||
-        String(row.AssignedToName || "").toLowerCase() === String(s.displayName || "").toLowerCase();
-    });
+    var rows = state.workAssignments;
     body.innerHTML = rows.map(function (row) {
       return "<tr data-work=\"" + esc(row.WorkId) + "\"><td>" + esc(row.WorkId) + "</td><td>" + esc(row.ProjectNo) +
         "</td><td>" + esc(row.TaskTitle) + "</td><td>" + esc(row.ProcessStage) + "</td><td>" + esc(row.Status) +
@@ -255,7 +245,117 @@
     if (existing && KIND === "workreport") {
       fillSelect("existingDoc", [{ value: "", label: "Select assignment" }].concat(rows.map(function (row) {
         return { value: row.WorkId, label: row.WorkId + " — " + (row.ProjectTitle || row.ProjectNo) + " — " + row.TaskTitle };
-      })), current && current.WorkId);
+      })), current ? current.WorkId : "");
+    }
+  }
+
+  function selectedDeclaration() {
+    var selected = document.querySelector('input[name="pendingDeclaration"]:checked');
+    return selected ? selected.value : "";
+  }
+
+  function clearReview() {
+    setVal("ReviewDecision", "");
+    setVal("ReviewRemarks", "");
+  }
+
+  function renderDeclarations(reset) {
+    var userId = norm((DroneAuth.user() || {}).userId);
+    if (KIND === "workassign") {
+      var keep = reset ? "" : selectedDeclaration();
+      var pending = state.declarations.filter(function (row) {
+        return userId && norm(row.ManagerId) === userId && norm(row.UserId) !== userId && row.Status === "Pending";
+      });
+      document.getElementById("pendingCount").textContent = "(" + pending.length + ")";
+      document.getElementById("pendingDeclarations").innerHTML = pending.map(function (row) {
+        return '<label class="declaration"><input type="radio" name="pendingDeclaration" value="' +
+          esc(row.DeclarationId) + '"' + (keep === norm(row.DeclarationId) ? " checked" : "") + '><span><b>' +
+          esc(row.PersonName || row.UserId) + " · " + esc(row.TaskTitle) + "</b><small>" +
+          esc(projectLabel(row)) + " · Due " + esc(row.DueDate) + "</small><small>" + esc(row.TaskDetail) + "</small></span></label>";
+      }).join("") || '<p class="note">No declarations awaiting your review.</p>';
+      document.getElementById("reviewPanel").hidden = !pending.length;
+      if (!selectedDeclaration()) clearReview();
+    } else if (KIND === "workreport") {
+      var mine = state.declarations.filter(function (row) { return userId && norm(row.UserId) === userId; });
+      document.getElementById("myDeclarations").innerHTML = mine.map(function (row) {
+        return '<div class="declaration"><strong data-status="' + esc(row.Status) + '">' + esc(row.Status) +
+          "</strong> · <b>" + esc(row.TaskTitle) + "</b><p>" + esc(projectLabel(row)) + " · Due " + esc(row.DueDate) +
+          "</p><p>" + esc(row.TaskDetail) + "</p><p>Manager: " + esc(row.ManagerName || row.ManagerId) +
+          (row.Remarks ? " · " + esc(row.Remarks) : "") + "</p>" +
+          (row.Status === "Approved" && row.WorkId ? '<a href="08_My_Work.html?work=' +
+            encodeURIComponent(row.WorkId) + '">Open ' + esc(row.WorkId) + "</a>" : "") + "</div>";
+      }).join("") || '<p class="note">You have not declared any work yet.</p>';
+    }
+  }
+
+  function renderDaily(previous, savedKind) {
+    var date = document.getElementById("dailyDate");
+    date.textContent = date.dateTime = state.today;
+    warn("dailyWarning", state.today ? "" : "Today's date is unavailable. Reload before saving a daily report.");
+    warn("declareWarning", state.enquiries.length ? "" : "No projects are available for declarations.");
+    ["Plan", "Update"].forEach(function (kind) {
+      var id = "Daily" + kind;
+      // Saving one part of the page must not replace a draft in another.
+      if (!previous || previous.today !== state.today || savedKind === kind || val(id) === norm(previous.daily[kind])) {
+        setVal(id, state.daily[kind]);
+      }
+      updateDailyStatus(kind);
+    });
+  }
+
+  function updateDailyStatus(kind) {
+    var id = kind === "Plan" ? "planStatus" : "updateStatus";
+    var saved = norm(state.daily[kind]);
+    document.getElementById(id).textContent = val("Daily" + kind) !== saved ? "Unsaved changes" : saved ? "Saved" : "Not saved";
+  }
+
+  function updateControls() {
+    var locked = busy || !ready;
+    var editable = !locked && DroneAuth.can(KIND, "edit");
+    var submitted = current && current.Status === "Submitted";
+    var approved = current && current.Status === "Approved";
+    var canChange = editable && !submitted && !approved;
+    document.getElementById("btnReload").disabled = busy;
+    document.querySelectorAll("#docForm select, #docForm textarea:not([readonly]), #docForm input:not([readonly])").forEach(function (field) {
+      field.disabled = field.id === "existingDoc" ? locked : !editable;
+    });
+    if (KIND === "workassign") {
+      var reviewing = editable && !!selectedDeclaration();
+      var restricted = current && current.CanManage !== true;
+      canChange = canChange && !restricted;
+      var canAuthorize = editable && !restricted && submitted && norm(current.AssignedToUserId) !== norm(DroneAuth.user().userId);
+      document.querySelectorAll("#assignmentFields select, #assignmentFields input:not([readonly]), #assignmentFields textarea").forEach(function (field) {
+        field.disabled = !canChange;
+      });
+      warn("assignmentWarning", restricted ? "View only. The owning or assigning manager must handle this task." :
+        approved ? "Approved work is closed." : submitted && !canAuthorize ? "Another authorized manager must review this submission." :
+        submitted ? "Submitted work must be reviewed before editing." :
+        ready && !state.enquiries.length ? "No projects are available. Check your project access." : "");
+      document.getElementById("btnNew").disabled = !editable;
+      document.getElementById("btnSave").disabled = !canChange || !val("AssignedToUserId") || !val("EnquiryNo");
+      document.getElementById("ManagerDecision").disabled = !canAuthorize;
+      document.getElementById("ManagerRemarks").disabled = !canAuthorize;
+      document.getElementById("btnAuthorize").disabled = !canAuthorize || val("ManagerDecision") === "Pending";
+      document.getElementById("btnSyncPack").disabled = !editable || !DroneAuth.can("projectpack", "edit") || !val("ProjectNo");
+      document.getElementById("RequestingDepartment").disabled = !canChange || val("CrossDeptRequest") !== "Yes";
+      var assignee = document.getElementById("AssignedToUserId");
+      assignee.disabled = !canChange || assignee.options.length < 2;
+      document.getElementById("ReviewDecision").disabled = !reviewing;
+      document.getElementById("ReviewRemarks").disabled = !reviewing;
+      document.getElementById("btnReviewDeclaration").disabled = !reviewing || !val("ReviewDecision");
+    } else if (KIND === "workreport") {
+      warn("assignmentWarning", approved ? "Approved work is closed." : submitted ? "Submitted for manager review." :
+        !current ? "Select an assignment to enter completion remarks." : "");
+      document.getElementById("btnSubmitWork").disabled = !canChange || !current;
+      document.getElementById("AssigneeRemarks").disabled = !canChange || !current;
+      ["DailyPlan", "DailyUpdate", "btnPlan", "btnEod"].forEach(function (id) {
+        document.getElementById(id).disabled = !editable || !state.today;
+      });
+      ["DeclareEnquiryNo", "DeclareTaskTitle", "DeclareTaskDetail", "DeclareDueDate", "btnDeclare"].forEach(function (id) {
+        document.getElementById(id).disabled = !editable || !state.enquiries.length;
+      });
+    } else {
+      document.getElementById("btnSyncPack").disabled = !editable;
     }
   }
 
@@ -272,19 +372,22 @@
   }
 
   function collectAssign() {
+    var owner = val("OwningDepartment");
+    var userId = val("AssignedToUserId");
+    var assignee = departmentUsers().find(function (row) { return norm(row.UserId) === userId; });
     return {
       WorkId: val("WorkId"),
       EnquiryNo: val("EnquiryNo"),
       ProjectNo: val("ProjectNo"),
       ProjectTitle: val("ProjectTitle"),
-      Department: val("Department"),
-      OwningDepartment: val("OwningDepartment") || val("Department"),
-      RequestingDepartment: val("RequestingDepartment") || val("Department"),
+      Department: owner,
+      OwningDepartment: owner,
+      RequestingDepartment: val("CrossDeptRequest") === "Yes" ? val("RequestingDepartment") : owner,
       CrossDeptRequest: val("CrossDeptRequest") || "No",
       ProcessStage: val("ProcessStage"),
       DueDate: val("DueDate"),
-      AssignedToUserId: val("AssignedToUserId"),
-      AssignedToName: val("AssignedToName"),
+      AssignedToUserId: assignee ? userId : "",
+      AssignedToName: assignee ? norm(assignee.DisplayName) : "",
       TaskTitle: val("TaskTitle"),
       TaskDetail: val("TaskDetail"),
       Status: val("Status") || "Assigned",
@@ -295,203 +398,241 @@
   }
 
   function adopt(data) {
-    if (!data) return;
-    if (data.session) DroneAuth.writeSession(Object.assign(DroneAuth.readSession() || {}, data.session));
-    ["settings", "enquiries", "users", "workAssignments", "projectPacks", "trail", "lists"].forEach(function (key) {
-      if (data[key] !== undefined) state[key] = data[key];
+    state = {
+      settings: data.settings || {}, enquiries: data.enquiries || [], users: data.users || [],
+      workAssignments: data.workAssignments || [], declarations: data.declarations || [],
+      today: norm(data.today), daily: data.daily || {}, projectPacks: data.projectPacks || [], lists: data.lists || {}
+    };
+    fillCommon();
+  }
+
+  function findWork(id) {
+    return id && state.workAssignments.find(function (row) { return norm(row.WorkId) === id; });
+  }
+
+  function clearDeclaration() {
+    ["DeclareEnquiryNo", "DeclareTaskTitle", "DeclareTaskDetail", "DeclareDueDate"].forEach(function (id) {
+      setVal(id, "");
     });
   }
 
-  function workCacheKey_(scope) {
-    var s = DroneAuth.user() || {};
-    return "droneDoc.boot." + (s.userId || "anon") + "." + scope;
+  function setBusy(message) {
+    busy = !!message;
+    updateControls();
+    if (busy) DroneAuth.showLoading(message);
+    else DroneAuth.hideLoading();
   }
 
-  function readWorkCache_(scope) {
+  async function load() {
+    if (busy) return;
+    ready = false;
+    setBusy("Loading work…");
     try {
-      var pack = JSON.parse(sessionStorage.getItem(workCacheKey_(scope)) || "null");
-      if (!pack || !pack.at || !pack.data || !pack.data.ok) return null;
-      if (Date.now() - pack.at > 90000) return null;
-      return pack.data;
-    } catch (e) { return null; }
-  }
-
-  function writeWorkCache_(scope, data) {
-    try {
-      sessionStorage.setItem(workCacheKey_(scope), JSON.stringify({ at: Date.now(), data: data }));
-    } catch (e) { /* ignore */ }
-  }
-
-  async function load(force) {
-    var scope = KIND === "projectpack" ? "projectpack" : (KIND === "workreport" ? "workreport" : "workassign");
-    var data = force ? null : readWorkCache_(scope);
-    var fromCache = !!data;
-    if (!data) {
-      DroneAuth.showLoading("Loading work…");
-      try {
-        data = await gasRequest("bootstrap", { scope: scope });
-        if (!data.ok) throw new Error(data.error || "Load failed");
-        writeWorkCache_(scope, data);
-      } catch (err) {
-        setStatus(err.message || String(err), true);
-        return;
-      } finally {
-        DroneAuth.hideLoading();
+      if (KIND === "projectpack" && !DroneAuth.isExecutive()) {
+        throw new Error("Only CEO / COO / CTO / Management can view project packs.");
       }
-    }
-    adopt(data);
-    fillCommon();
-    applyLogo();
-    paintChrome();
-    if (KIND === "workassign") {
-      blankAssign();
+      var data = await DroneAuth.bootstrap(KIND);
+      if (!data) return;
+      adopt(data);
+      applyLogo();
+      paintChrome();
+      renderDeclarations(true);
       var params = new URLSearchParams(location.search);
-      if (params.get("work")) {
-        var found = (state.workAssignments || []).find(function (row) { return row.WorkId === params.get("work"); });
-        if (found) fillRecord(found);
-      } else if (params.get("enq")) {
-        setVal("EnquiryNo", params.get("enq"));
-        applyEnquiry(params.get("enq"));
-        renderAssignTable();
-      }
-    } else if (KIND === "workreport") {
-      renderMyTable();
-      var wp = new URLSearchParams(location.search).get("work");
-      var mine = (state.workAssignments || []);
-      if (wp) {
-        var row = mine.find(function (r) { return r.WorkId === wp; });
+      var workId = params.get("work");
+      var row = findWork(workId);
+      if (KIND === "workassign") {
         if (row) fillRecord(row);
-      } else if (mine[0]) fillRecord(mine[0]);
-    } else if (KIND === "projectpack") {
-      if (!DroneAuth.isExecutive()) {
-        setStatus("Only CEO / CTO / Management can view project packs.", true);
-        return;
+        else blankAssign(params.get("enq"));
+      } else if (KIND === "workreport") {
+        clearDeclaration();
+        renderDaily();
+        fillRecord(workId ? row : state.workAssignments[0]);
+      } else {
+        renderPacks();
       }
-      renderPacks();
-      fillCommon();
+      ready = true;
+      DroneAuth.decorateChrome();
+      if (workId && !row) setStatus("That assignment is unavailable. Select another assignment.", true);
+      else setStatus("Loaded.");
+    } catch (err) {
+      setStatus(err.message || String(err), true);
+    } finally {
+      setBusy("");
     }
-    setStatus(fromCache ? "Loaded · cached. Reload for the latest." : "Loaded.");
-    DroneAuth.decorateChrome();
+  }
+
+  function refreshAfterSave(action, record, result) {
+    var previous = state;
+    var workId = val("WorkId");
+    // Explicit pack sync returns projectpack data even when launched from Assign work.
+    if (action !== "syncProjectPack" || KIND === "projectpack") adopt(result.data);
+    renderDeclarations(action === "reviewDeclaration");
+    if (KIND === "workreport") {
+      renderDaily(previous, record.Kind);
+      if (action === "declareWork") clearDeclaration();
+    }
+    if (KIND === "projectpack") {
+      renderPacks();
+    } else if (action === "saveWorkAssignment" || action === "authorizeWork" || action === "submitWorkReport") {
+      fillRecord(findWork(norm(result.record && result.record.WorkId) || workId));
+    } else if (KIND === "workreport") {
+      var remarks = val("AssigneeRemarks");
+      var dirty = current && remarks !== norm(current.AssigneeRemarks);
+      fillRecord(findWork(workId));
+      if (dirty && current) setVal("AssigneeRemarks", remarks);
+    } else if (workId && !findWork(workId)) {
+      blankAssign();
+    } else {
+      // Reviewing a declaration must not overwrite an assignment being drafted.
+      current = findWork(workId) || null;
+      applyEnquiry(val("EnquiryNo"));
+      syncRequestingDepartment();
+      fillAssignees(val("AssignedToUserId"));
+      renderAssignTable();
+    }
+    if (result.pack) {
+      setVal("SlidesUrl", result.pack.SlidesUrl || "");
+      setVal("PptxUrl", result.pack.PptxUrl || "");
+      var note = document.getElementById("packNote");
+      if (note && result.pack.PptxUrl) {
+        note.innerHTML = 'Project pack ready: <a href="' + esc(result.pack.SlidesUrl) + '" target="_blank" rel="noopener">Open Slides</a> · <a href="' + esc(result.pack.PptxUrl) + '" target="_blank" rel="noopener">Download PPT</a>';
+      }
+    }
+  }
+
+  async function save(action, record, message, extra) {
+    if (busy || !ready) return;
+    if (!DroneAuth.can(KIND, "edit") || (action === "syncProjectPack" && !DroneAuth.can("projectpack", "edit"))) {
+      return setStatus("Your role cannot make this change.", true);
+    }
+    setBusy(message);
+    try {
+      var result = await DroneAuth.cloudRequest(action, Object.assign({ record: record }, extra), 45000);
+      DroneAuth.clearBootCache();
+      if (!DroneAuth.applySession(result.data.session)) return;
+      refreshAfterSave(action, record, result);
+      DroneAuth.decorateChrome();
+      setStatus(result.message || "Saved.");
+    } catch (err) {
+      setStatus(err.message || String(err), true);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function bindDeclarations() {
+    if (KIND === "workassign") {
+      document.getElementById("pendingDeclarations").addEventListener("change", function () {
+        clearReview();
+        updateControls();
+      });
+      document.getElementById("ReviewDecision").addEventListener("change", updateControls);
+      document.getElementById("btnReviewDeclaration").addEventListener("click", function () {
+        var id = selectedDeclaration();
+        var decision = val("ReviewDecision");
+        if (!id || ["Approved", "Rejected"].indexOf(decision) < 0) return setStatus("Select a declaration and decision.", true);
+        save("reviewDeclaration", { DeclarationId: id, Decision: decision, Remarks: val("ReviewRemarks") }, "Saving review…");
+      });
+    } else if (KIND === "workreport") {
+      document.getElementById("btnDeclare").addEventListener("click", function () {
+        var record = {
+          EnquiryNo: val("DeclareEnquiryNo"), TaskTitle: val("DeclareTaskTitle"),
+          TaskDetail: val("DeclareTaskDetail"), DueDate: val("DeclareDueDate")
+        };
+        if (!record.EnquiryNo || !record.TaskTitle || !record.TaskDetail || !record.DueDate) {
+          return setStatus("Choose a project and enter a title, details and deadline.", true);
+        }
+        save("declareWork", record, "Submitting declaration…");
+      });
+      ["Plan", "Update"].forEach(function (kind) {
+        var button = document.getElementById(kind === "Plan" ? "btnPlan" : "btnEod");
+        document.getElementById("Daily" + kind).addEventListener("input", function () { updateDailyStatus(kind); });
+        button.addEventListener("click", function () {
+          var text = val("Daily" + kind);
+          if (!state.today) return setStatus("Reload to get today's date.", true);
+          if (!text) return setStatus(kind === "Plan" ? "Enter your daily plan." : "Enter your end-of-day update.", true);
+          save("saveDaily", { Kind: kind, Text: text, Date: state.today }, "Saving daily report…");
+        });
+      });
+    }
   }
 
   function bind() {
+    bindDeclarations();
+    var form = document.getElementById("docForm");
+    if (form) form.addEventListener("submit", function (ev) { ev.preventDefault(); });
     var enq = document.getElementById("EnquiryNo");
     if (enq) enq.addEventListener("change", function () {
+      if (KIND === "workassign" && current) return blankAssign(val("EnquiryNo"));
       applyEnquiry(val("EnquiryNo"));
       renderAssignTable();
+      updateControls();
       if (KIND === "projectpack") {
         var pack = (state.projectPacks || []).find(function (row) { return row.ProjectNo === val("ProjectNo"); });
         setVal("SlidesUrl", pack ? pack.SlidesUrl : "");
         setVal("PptxUrl", pack ? pack.PptxUrl : "");
       }
     });
-    var userSel = document.getElementById("AssignedToUserId");
-    if (userSel) userSel.addEventListener("change", function () {
-      var u = (state.users || []).find(function (row) { return row.UserId === val("AssignedToUserId"); });
-      if (u) setVal("AssignedToName", u.DisplayName || "");
-    });
+    if (KIND === "workassign") {
+      document.getElementById("ManagerDecision").addEventListener("change", updateControls);
+      document.getElementById("OwningDepartment").addEventListener("change", function () {
+        syncRequestingDepartment();
+        fillAssignees("");
+        updateControls();
+      });
+      document.getElementById("CrossDeptRequest").addEventListener("change", function () {
+        syncRequestingDepartment();
+        updateControls();
+      });
+      document.getElementById("AssignedToUserId").addEventListener("change", function () {
+        if (val("AssignedToUserId")) warn("assigneeWarning", "");
+        updateControls();
+      });
+    }
     var existing = document.getElementById("existingDoc");
     if (existing) existing.addEventListener("change", function () {
-      var id = existing.value;
-      if (!id) {
-        if (KIND === "workassign") blankAssign();
-        return;
-      }
-      var row = (state.workAssignments || []).find(function (r) { return r.WorkId === id; });
-      if (row) fillRecord(row);
+      fillRecord(findWork(existing.value));
     });
     document.querySelectorAll("#assignBody, #myWorkBody").forEach(function (tbl) {
       tbl && tbl.addEventListener("click", function (ev) {
         var tr = ev.target.closest("tr[data-work]");
-        if (!tr) return;
-        var row = (state.workAssignments || []).find(function (r) { return r.WorkId === tr.getAttribute("data-work"); });
-        if (row) fillRecord(row);
+        if (!tr || !ready || busy) return;
+        fillRecord(findWork(tr.getAttribute("data-work")));
       });
     });
 
     var btnNew = document.getElementById("btnNew");
-    if (btnNew) btnNew.addEventListener("click", blankAssign);
+    if (btnNew) btnNew.addEventListener("click", function () { blankAssign(); });
 
     var btnSave = document.getElementById("btnSave");
-    if (btnSave) btnSave.addEventListener("click", async function () {
-      if (!DroneAuth.can("workassign", "edit")) {
-        setStatus("Your role cannot assign work.", true);
-        return;
-      }
+    if (btnSave) btnSave.addEventListener("click", function () {
       var record = collectAssign();
       if (!record.EnquiryNo) return setStatus("Choose the project.", true);
       if (!record.TaskTitle) return setStatus("Enter the task title.", true);
-      if (!record.AssignedToName && !record.AssignedToUserId) return setStatus("Choose the assignee.", true);
-      btnSave.disabled = true;
-      DroneAuth.showLoading("Saving assignment & syncing project pack…");
-      try {
-        var data = await gasRequest("saveWorkAssignment", {
-          record: record,
-          previousId: current && current.WorkId || ""
-        });
-        adopt(data.data || data);
-        fillRecord(data.record);
-        setStatus(data.message || "Saved.");
-        var note = document.getElementById("packNote");
-        if (note && data.pack && data.pack.PptxUrl) {
-          note.innerHTML = 'Project pack ready: <a href="' + esc(data.pack.SlidesUrl) + '" target="_blank" rel="noopener">Open Slides</a> · <a href="' + esc(data.pack.PptxUrl) + '" target="_blank" rel="noopener">Download PPT</a>';
-        }
-      } catch (err) {
-        setStatus(err.message || String(err), true);
-      } finally {
-        btnSave.disabled = false;
-        DroneAuth.hideLoading();
+      if (!record.AssignedToUserId) return setStatus("Choose an active user in the owning department.", true);
+      if (record.CrossDeptRequest === "Yes" && (!record.RequestingDepartment || record.RequestingDepartment === record.OwningDepartment)) {
+        return setStatus("Choose a different requesting department for a cross-department request.", true);
       }
+      save("saveWorkAssignment", record, "Saving assignment & syncing project pack…", { previousId: current && current.WorkId || "" });
     });
 
     var btnAuth = document.getElementById("btnAuthorize");
-    if (btnAuth) btnAuth.addEventListener("click", async function () {
+    if (btnAuth) btnAuth.addEventListener("click", function () {
       if (!val("WorkId")) return setStatus("Select an assignment first.", true);
-      btnAuth.disabled = true;
-      DroneAuth.showLoading("Authorizing…");
-      try {
-        var data = await gasRequest("authorizeWork", {
-          record: {
-            WorkId: val("WorkId"),
-            ManagerDecision: val("ManagerDecision"),
-            ManagerRemarks: val("ManagerRemarks")
-          },
-          previousId: val("WorkId")
-        });
-        adopt(data.data || data);
-        fillRecord(data.record);
-        setStatus(data.message || "Authorized.");
-      } catch (err) {
-        setStatus(err.message || String(err), true);
-      } finally {
-        btnAuth.disabled = false;
-        DroneAuth.hideLoading();
-      }
+      save("authorizeWork", {
+        WorkId: val("WorkId"), ManagerDecision: val("ManagerDecision"), ManagerRemarks: val("ManagerRemarks")
+      }, "Authorizing…", { previousId: val("WorkId") });
     });
 
     var btnSubmit = document.getElementById("btnSubmitWork");
-    if (btnSubmit) btnSubmit.addEventListener("click", async function () {
+    if (btnSubmit) btnSubmit.addEventListener("click", function () {
       if (!val("WorkId")) return setStatus("Select an assignment.", true);
       if (!val("AssigneeRemarks")) return setStatus("Add your remarks before submit.", true);
-      btnSubmit.disabled = true;
-      DroneAuth.showLoading("Submitting…");
-      try {
-        var data = await gasRequest("submitWorkReport", {
-          record: { WorkId: val("WorkId"), AssigneeRemarks: val("AssigneeRemarks") },
-          previousId: val("WorkId")
-        });
-        adopt(data.data || data);
-        fillRecord(data.record);
-        setStatus(data.message || "Submitted.");
-      } catch (err) {
-        setStatus(err.message || String(err), true);
-      } finally {
-        btnSubmit.disabled = false;
-        DroneAuth.hideLoading();
-      }
+      save("submitWorkReport", { WorkId: val("WorkId"), AssigneeRemarks: val("AssigneeRemarks") },
+        "Submitting…", { previousId: val("WorkId") });
     });
 
-    async function syncPack() {
+    function syncPack() {
       if (!val("ProjectNo") && KIND !== "projectpack") return setStatus("Choose a project first.", true);
       var projectNo = val("ProjectNo");
       if (KIND === "projectpack" && !projectNo) {
@@ -499,21 +640,7 @@
         projectNo = val("ProjectNo");
       }
       if (!projectNo) return setStatus("Choose a project.", true);
-      DroneAuth.showLoading("Syncing Google Slides / PPT…");
-      try {
-        var data = await gasRequest("syncProjectPack", { record: { ProjectNo: projectNo }, projectNo: projectNo });
-        adopt(data.data || data);
-        if (data.pack) {
-          setVal("SlidesUrl", data.pack.SlidesUrl || "");
-          setVal("PptxUrl", data.pack.PptxUrl || "");
-        }
-        renderPacks();
-        setStatus(data.message || "Pack synced.");
-      } catch (err) {
-        setStatus(err.message || String(err), true);
-      } finally {
-        DroneAuth.hideLoading();
-      }
+      save("syncProjectPack", { ProjectNo: projectNo }, "Syncing Google Slides / PPT…", { projectNo: projectNo });
     }
     var btnSync = document.getElementById("btnSyncPack");
     if (btnSync) btnSync.addEventListener("click", syncPack);
@@ -546,7 +673,7 @@
     });
 
     var reload = document.getElementById("btnReload");
-    if (reload) reload.addEventListener("click", function () { load(true); });
+    if (reload) reload.addEventListener("click", load);
   }
 
   var cfg = window.DRONE_DOC_CONFIG || {};

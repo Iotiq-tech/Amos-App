@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Assign project work</title>
   <link rel="stylesheet" href="assets/doc.css">
+  <style>
+    .picker label, .picker select { width: 100%; }
+    .declaration { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border-bottom: 1px solid #c5ced6; font-size: 14px; cursor: pointer; }
+    .declaration:has(:checked) { background: #fff3ce; }
+    .declaration small { display: block; margin-top: 4px; white-space: pre-wrap; }
+    #pendingDeclarations { max-height: 19rem; overflow-y: auto; margin-bottom: 12px; }
+    .page button.rowbtn { padding: 9px 14px; border-radius: 8px; background: var(--amos-navy); color: white; font-size: 13px; }
+    .page :disabled { opacity: .55; cursor: not-allowed; }
+    .warning { color: #8c3f00; font-size: 13px; }
+  </style>
 </head>
 <body data-doc="workassign">
   <div class="toolbar noprint">
@@ -14,18 +24,18 @@
     <a href="09_Project_Pack.html">Project pack</a>
     <button type="button" id="btnReload">Reload</button>
     <button type="button" id="btnNew">New assignment</button>
-    <button type="button" class="primary save-btn" id="btnSave">Save assignment</button>
-    <button type="button" id="btnAuthorize">Authorize selected</button>
-    <button type="button" id="btnSyncPack">Sync project PPT</button>
+    <button type="button" class="primary save-btn" id="btnSave" data-role-edit="workassign" disabled>Save assignment</button>
+    <button type="button" id="btnAuthorize" data-role-edit="workassign" disabled>Authorize selected</button>
+    <button type="button" id="btnSyncPack" data-role-edit="projectpack" disabled>Sync project PPT</button>
     <input id="webAppUrl" type="hidden">
-    <span class="status" id="status"></span>
+    <span class="status" id="status" role="status"></span>
   </div>
 
   <details class="help noprint" open>
     <summary>Reporting manager — assign work by project</summary>
-    <p>Pick the project (enquiry), owning department, workflow stage, and assignee. For cross-department requests, set <strong>Requesting department</strong> and mark cross-dept; only the <strong>owning department manager</strong> may assign that task. HR receives a copy of every assignment. Saving refreshes the project Slides / PPT pack.</p>
+    <p>Review proposed work below, or assign a task to an active user in the owning department. For cross-department requests, select Yes and choose the requesting department. The owning manager assigns the task. HR receives a copy and saving refreshes the project pack.</p>
   </details>
-  <div class="banner noprint" id="banner" hidden></div>
+  <div class="banner noprint" id="banner" role="alert" hidden></div>
 
   <form id="docForm" autocomplete="off">
     <article class="page">
@@ -43,6 +53,25 @@
         </div>
       </header>
 
+      <section class="section noprint" aria-labelledby="pendingTitle">
+        <h2 id="pendingTitle">Pending work declarations <span id="pendingCount"></span></h2>
+        <div id="pendingDeclarations" role="radiogroup" aria-labelledby="pendingTitle"></div>
+        <div id="reviewPanel" hidden>
+          <div class="g3">
+            <label class="f"><span>Declaration decision</span>
+              <select id="ReviewDecision" disabled>
+                <option value="">Choose decision</option>
+                <option value="Approved">Approve</option>
+                <option value="Rejected">Reject</option>
+              </select>
+            </label>
+            <label class="f span2"><span>Remarks for the employee</span><textarea id="ReviewRemarks" rows="2" disabled></textarea></label>
+          </div>
+          <button type="button" class="rowbtn" id="btnReviewDeclaration" data-role-edit="workassign" disabled>Save review</button>
+          <p class="note">Select a declaration and a decision. Approval creates an assignment; completion is authorized separately.</p>
+        </div>
+      </section>
+
       <div class="meta">
         <label class="cell"><span class="lbl">Work ID</span><input id="WorkId" readonly></label>
         <label class="cell"><span class="lbl">Project</span><select id="EnquiryNo"></select></label>
@@ -50,19 +79,19 @@
         <label class="cell"><span class="lbl">Status</span><input id="Status" readonly></label>
       </div>
 
-      <section class="section">
+      <section class="section" id="assignmentFields">
         <h2>1. Assignment</h2>
+        <p class="warning" id="assignmentWarning" role="status" hidden></p>
         <div class="g3">
           <label class="f span3"><span>Project title</span><input id="ProjectTitle" readonly></label>
-          <label class="f"><span>Department (task)</span><select id="Department"></select></label>
           <label class="f"><span>Owning department</span><select id="OwningDepartment"></select></label>
-          <label class="f"><span>Requesting department</span><select id="RequestingDepartment"></select></label>
           <label class="f"><span>Cross-dept request</span><select id="CrossDeptRequest"><option value="No">No</option><option value="Yes">Yes — reviewed by owning manager</option></select></label>
+          <label class="f"><span>Requesting department</span><select id="RequestingDepartment" disabled></select></label>
           <label class="f"><span>Process stage</span><select id="ProcessStage"></select></label>
           <label class="f"><span>Due date</span><input id="DueDate" type="date"></label>
-          <label class="f"><span>Assign to (user)</span><select id="AssignedToUserId"></select></label>
-          <label class="f"><span>Assignee name</span><input id="AssignedToName" list="peopleAll"></label>
           <label class="f"><span>Assigned by</span><input id="AssignedByName" readonly></label>
+          <label class="f span3"><span>Assign to (active department users)</span><select id="AssignedToUserId" aria-describedby="assigneeWarning" disabled></select></label>
+          <div class="warning span3" id="assigneeWarning" role="status" hidden></div>
           <label class="f span3"><span>Task title</span><input id="TaskTitle" placeholder="Short work title"></label>
           <label class="f span3"><span>Task points (one per line, up to 5)</span><textarea id="TaskDetail" rows="5" placeholder="1. First point&#10;2. Second point"></textarea></label>
         </div>
@@ -70,6 +99,7 @@
 
       <section class="section">
         <h2>2. Manager authorization</h2>
+        <p class="note">For submitted work, choose Approved or Rejected and click Authorize selected. You cannot authorize your own work.</p>
         <div class="g3">
           <label class="f"><span>Manager decision</span><select id="ManagerDecision"></select></label>
           <label class="f span2"><span>Manager remarks</span><input id="ManagerRemarks" placeholder="Approve / reject notes"></label>
@@ -84,18 +114,19 @@
             <select id="existingDoc"></select>
           </label>
         </div>
-        <table class="dash-table" id="assignTable">
-          <thead>
-            <tr><th>Work</th><th>Task</th><th>Person</th><th>Dept</th><th>Stage</th><th>Status</th><th>Manager</th></tr>
-          </thead>
-          <tbody id="assignBody"></tbody>
-        </table>
+        <div class="table-wrap">
+          <table class="dash-table" id="assignTable">
+            <thead>
+              <tr><th>Work</th><th>Task</th><th>Person</th><th>Dept</th><th>Stage</th><th>Status</th><th>Manager</th></tr>
+            </thead>
+            <tbody id="assignBody"></tbody>
+          </table>
+        </div>
         <p class="note" id="packNote">Project PPT syncs to Google Drive when you save or authorize.</p>
       </section>
     </article>
   </form>
 
-  <datalist id="peopleAll"></datalist>
   <script src="assets/cloud-config.js"></script>
   <script src="assets/auth.js"></script>
   <script src="assets/work.js"></script>

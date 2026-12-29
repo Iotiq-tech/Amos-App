@@ -15,7 +15,8 @@
     workreport: "workreport",
     projectpack: "projectpack",
     hrview: "hrview",
-    orgchart: "orgchart"
+    orgchart: "orgchart",
+    executive: "executive"
   };
   var PAGE_FORM_ = {
     "00_Dashboard.html": "dashboard",
@@ -29,7 +30,8 @@
     "08_My_Work.html": "workreport",
     "09_Project_Pack.html": "projectpack",
     "10_HR_Supervision.html": "hrview",
-    "11_Org_Structure.html": "orgchart"
+    "11_Org_Structure.html": "orgchart",
+    "12_Executive.html": "executive"
   };
   var FORM_FILE_ = {
     dashboard: "00_Dashboard.html",
@@ -43,7 +45,8 @@
     workreport: "08_My_Work.html",
     projectpack: "09_Project_Pack.html",
     hrview: "10_HR_Supervision.html",
-    orgchart: "11_Org_Structure.html"
+    orgchart: "11_Org_Structure.html",
+    executive: "12_Executive.html"
   };
 
   function readSession() {
@@ -55,13 +58,41 @@
     }
   }
 
+  function clearBootCache() {
+    ["sessionStorage", "localStorage"].forEach(function (name) {
+      try {
+        var store = global[name];
+        for (var i = store.length - 1; i >= 0; i--) {
+          var key = store.key(i);
+          if (key && key.indexOf("droneDoc.boot.") === 0) store.removeItem(key);
+        }
+      } catch (err) { /* Storage may be unavailable on file pages. */ }
+    });
+  }
+
   function writeSession(session) {
+    clearBootCache();
     localStorage.setItem(KEY, JSON.stringify(session || {}));
   }
 
   function clearSession() {
+    clearBootCache();
     try { localStorage.removeItem(KEY); } catch (err) { /* ignore */ }
   }
+
+  // Discard legacy tab snapshots before any page controller can restore them.
+  clearBootCache();
+  global.addEventListener("storage", function (event) {
+    if (event.key !== KEY && event.key !== null) return;
+    clearBootCache();
+    if (pageName() !== "login") {
+      document.body.hidden = true;
+      location.reload();
+    }
+  });
+  global.addEventListener("pageshow", function (event) {
+    if (event.persisted) location.reload();
+  });
 
   function token() {
     var s = readSession();
@@ -77,14 +108,17 @@
     return s && s.role ? String(s.role) : "";
   }
 
-  function isManagement() {
-    var r = roleOf();
-    return r === "Management" || r === "CEO" || r === "CTO";
+  function isOfficer_(role) {
+    return role === "CEO" || role === "COO" || role === "CTO";
   }
 
   function isExecutive() {
     var r = roleOf();
-    return r === "CEO" || r === "CTO" || r === "Management";
+    return isOfficer_(r) || r === "Management";
+  }
+
+  function isManagement() {
+    return isExecutive();
   }
 
   function isHr() {
@@ -109,13 +143,17 @@
     return roleOf() === "Project Coordinator";
   }
 
-  function can(form, mode) {
-    var s = readSession();
-    if (!s || !s.access) return false;
+  function allowed_(s, form, mode) {
+    if (!s || !s.token || !s.access) return false;
+    if (form === "executive" && !isOfficer_(s.role)) return false;
+    if (form === "projectpack" && !isOfficer_(s.role) && s.role !== "Management") return false;
     var row = s.access[form];
-    if (!row) return false;
-    if (mode === "edit") return !!row.edit;
-    return !!row.view || !!row.edit;
+    if (!row || Number(row.view) !== 1) return false;
+    return mode !== "edit" || Number(row.edit) === 1;
+  }
+
+  function can(form, mode) {
+    return allowed_(readSession(), form, mode);
   }
 
   function ownsProject(ownerUserId, ownerEmail, coordinatorName) {
@@ -129,9 +167,9 @@
   }
 
   function canEditProject(enquiry) {
-    if (!enquiry) return can("enquiry", "edit") && (isManagement() || isCoordinator());
-    if (isManagement()) return true;
-    return ownsProject(enquiry.OwnerUserId, enquiry.OwnerEmail, enquiry.Coordinator) && can("enquiry", "edit");
+    if (!can("enquiry", "edit")) return false;
+    if (!enquiry) return isManagement() || isCoordinator();
+    return ownsProject(enquiry.OwnerUserId, enquiry.OwnerEmail, enquiry.Coordinator);
   }
 
   function pageName() {
@@ -143,7 +181,7 @@
   }
 
   function homeHref_() {
-    var order = ["dashboard", "workreport", "enquiry", "requisition", "pass", "store", "print3d", "purchase", "workassign", "projectpack"];
+    var order = ["dashboard", "workreport", "enquiry", "requisition", "pass", "store", "print3d", "purchase", "workassign", "projectpack", "hrview", "orgchart", "executive"];
     for (var i = 0; i < order.length; i++) {
       if (can(order[i], "view") && FORM_FILE_[order[i]]) return FORM_FILE_[order[i]];
     }
@@ -153,15 +191,35 @@
   function requireLogin() {
     if (pageName() === "login") return true;
     if (!token()) {
-      location.href = loginHref() + "?next=" + encodeURIComponent(location.pathname.split("/").pop() || "00_Dashboard.html");
+      document.body.hidden = true;
+      location.replace(loginHref() + "?next=" + encodeURIComponent(location.pathname.split("/").pop() || "00_Dashboard.html"));
       return false;
     }
     var kind = pageName();
     if (kind && kind !== "login" && !can(kind, "view")) {
-      location.href = homeHref_();
+      var home = homeHref_();
+      if (home === loginHref()) {
+        // Login otherwise sends a user with no visible forms back to the dashboard.
+        clearSession();
+      }
+      try { sessionStorage.setItem("droneDoc.denied", kind); } catch (err) { /* optional notice */ }
+      document.body.hidden = true;
+      location.replace(home);
       return false;
     }
     return true;
+  }
+
+  function applySession(session) {
+    // Never adopt a response from a request made before a login/logout in another tab.
+    var current = readSession();
+    if (!session || !session.access) throw new Error("Cloud did not return form permissions. Check the deployment.");
+    if (!current || !current.token || (session.token && current.token !== session.token) ||
+        (session.userId && String(current.userId) !== String(session.userId))) {
+      throw new Error("Your sign-in has changed. Reload this page.");
+    }
+    writeSession(Object.assign({}, session, { token: current.token }));
+    return requireLogin();
   }
 
   var loadPctTimer = null;
@@ -295,6 +353,7 @@
     }
     if (!el.querySelector('.drone-stage[data-drone-ui="10"]')) {
       el.className = "cloud-loading noprint";
+      el.setAttribute("role", "status");
       el.innerHTML = loadingMarkup_();
     }
     return el;
@@ -304,7 +363,12 @@
     var el = ensureOverlay();
     var text = document.getElementById("cloudLoadingText");
     if (text) text.textContent = message || "Please wait…";
+    if (!el.hidden) return;
     el.hidden = false;
+    document.querySelectorAll("body > :not(#cloudLoading):not([inert]):not(script)").forEach(function (node) {
+      node.setAttribute("data-loading-lock", "");
+      node.inert = true;
+    });
     startLoadPct_();
   }
 
@@ -313,10 +377,11 @@
     setLoadPct_(100);
     var el = document.getElementById("cloudLoading");
     if (!el) return;
-    setTimeout(function () {
-      el.hidden = true;
-      setLoadPct_(0);
-    }, 280);
+    el.hidden = true;
+    document.querySelectorAll("[data-loading-lock]").forEach(function (node) {
+      node.inert = false;
+      node.removeAttribute("data-loading-lock");
+    });
   }
 
   function ensureWebAppInput_() {
@@ -339,7 +404,6 @@
   }
 
   function accessRows_(s) {
-    var access = (s && s.access) || {};
     var labels = {
       dashboard: "Dashboard",
       enquiry: "Enquiry",
@@ -352,15 +416,12 @@
       workreport: "My work",
       projectpack: "Project pack",
       hrview: "HR supervision",
-      orgchart: "Team structure"
+      orgchart: "Team structure",
+      executive: "Executive"
     };
     return Object.keys(labels).map(function (key) {
-      var row = access[key] || {};
-      var rights = [];
-      if (row.edit) rights.push("Edit");
-      else if (row.view) rights.push("View");
-      else rights.push("No access");
-      return "<tr><td>" + labels[key] + "</td><td>" + rights.join(", ") + "</td></tr>";
+      var rights = allowed_(s, key, "edit") ? "Edit" : allowed_(s, key, "view") ? "View" : "No access";
+      return "<tr><td>" + labels[key] + "</td><td>" + rights + "</td></tr>";
     }).join("");
   }
 
@@ -532,7 +593,7 @@
     setMsg("Sending test email…", false);
     if (btn) btn.disabled = true;
     showLoading("Sending test email…");
-    settingsGasRequest_("testMail", {}).then(function (data) {
+    cloudRequest_("testMail", {}).then(function (data) {
       if (!data || !data.ok) throw new Error((data && data.error) || "Test mail failed.");
       setMsg(data.message || "Test mail sent.", false);
     }).catch(function (err) {
@@ -547,37 +608,65 @@
     });
   }
 
-  function settingsGasRequest_(action, payload) {
-    var box = ensureWebAppInput_();
+  // Keep proposals, personnel notes and password changes out of script URLs.
+  // A plain-text POST works with Apps Script's doPost without a preflight.
+  async function cloudRequest_(action, payload, timeout) {
+    var box = document.getElementById("webAppUrl") || ensureWebAppInput_();
     var url = (box.value || (global.DRONE_DOC_CONFIG && global.DRONE_DOC_CONFIG.webAppUrl) || "").trim();
-    if (!url) return Promise.reject(new Error("Cloud is not configured. Check Connection settings."));
-    return new Promise(function (resolve, reject) {
-      var cb = "droneDocCb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
-      var script = document.createElement("script");
-      var settled = false;
-      var timer = setTimeout(function () {
-        finish(new Error("Cloud did not answer. Publish a new Apps Script version."));
-      }, 25000);
-      function finish(err, data) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try { delete global[cb]; } catch (e) { global[cb] = undefined; }
-        if (script.parentNode) script.remove();
-        if (err) reject(err); else resolve(data);
+    if (!url) throw new Error("Cloud is not configured. Check Connection settings.");
+    var controller = new AbortController();
+    var body = Object.assign({}, payload, { action: action, token: token() });
+    var timer = setTimeout(function () { controller.abort(); }, timeout || 45000);
+    try {
+      var response = await fetch(url, {
+        method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        credentials: "omit", cache: "no-store", signal: controller.signal, keepalive: action === "logout"
+      });
+      if (!response.ok) throw new Error("Cloud error. Reload to verify before retrying.");
+      var data = await response.json();
+      if (body.token !== token()) throw new Error("Your sign-in has changed. Reload this page.");
+      if (!data || !data.ok) {
+        var message = (data && data.error) || "Request failed.";
+        if (/sign in again|session expired|please sign in first/i.test(message)) {
+          clearSession();
+          requireLogin();
+        }
+        throw new Error(message);
       }
-      global[cb] = function (data) { finish(null, data); };
-      var body = Object.assign({ action: action, token: token() }, payload || {});
-      var params = new URLSearchParams();
-      params.set("callback", cb);
-      params.set("action", action);
-      params.set("payload", JSON.stringify(body));
-      script.onerror = function () {
-        finish(new Error("Could not reach the cloud service."));
-      };
-      script.src = url + (url.indexOf("?") >= 0 ? "&" : "?") + params.toString();
-      document.head.appendChild(script);
-    });
+      return data;
+    } catch (error) {
+      if (error.name === "AbortError" || error instanceof TypeError || error instanceof SyntaxError) {
+        throw new Error("Cloud did not confirm the request. Check the web app deployment and reload before retrying.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function bootstrap(scope) {
+    if (!requireLogin()) return null;
+    document.body.classList.add("checking-access");
+    try {
+      var data = await cloudRequest_("bootstrap", { scope: scope }, 45000);
+      return applySession(data.session) ? data : null;
+    } catch (err) {
+      if (!token()) return null;
+      if (/do not have access to this page/i.test(err.message)) {
+        // A revoked page can be rejected before the server sends a new session.
+        var session = readSession();
+        if (session && session.access) {
+          delete session.access[scope];
+          writeSession(session);
+        }
+      } else {
+        throw err;
+      }
+      requireLogin();
+      return null;
+    } finally {
+      document.body.classList.remove("checking-access");
+    }
   }
 
   function changePasswordFromSettings_() {
@@ -614,7 +703,7 @@
     setMsg("Updating password…", false);
     if (btn) btn.disabled = true;
     showLoading("Updating password…");
-    settingsGasRequest_("changePassword", {
+    cloudRequest_("changePassword", {
       currentPassword: cur,
       newPassword: neu,
       confirmPassword: conf
@@ -692,7 +781,7 @@
     },
     "09_Project_Pack.html": {
       title: "Project pack",
-      text: "CEO / CTO / Management: review and download the standard project Slides/PPT pack."
+      text: "CEO / COO / CTO / Management: review and download the standard project Slides/PPT pack."
     },
     "10_HR_Supervision.html": {
       title: "HR supervision",
@@ -700,7 +789,11 @@
     },
     "11_Org_Structure.html": {
       title: "Team structure",
-      text: "Org chart: CEO, CTO, HR, four department managers, and team ownership flow."
+      text: "Org chart: CEO, COO, CTO, HR, department managers, and team ownership flow."
+    },
+    "12_Executive.html": {
+      title: "Executive",
+      text: "CEO / COO / CTO: review company-wide operations and project progress."
     }
   };
 
@@ -718,6 +811,17 @@
       if (!tip) return;
       link.insertAdjacentHTML("beforeend", tipHtml_(tip.title, tip.text));
     });
+  }
+
+  function positionTip_(event) {
+    var link = event.target.closest("a");
+    var tip = link && link.querySelector(".nav-tip");
+    if (!tip || !tip.offsetWidth) return;
+    var bounds = link.getBoundingClientRect();
+    var center = bounds.left + bounds.width / 2;
+    var inset = tip.offsetWidth / 2 + 8;
+    var adjusted = Math.max(inset, Math.min(center, document.documentElement.clientWidth - inset));
+    tip.style.setProperty("--tip-shift", (adjusted - center) + "px");
   }
 
   function ensureDemoModal_() {
@@ -762,7 +866,8 @@
       ["purchase", "07", "Purchase order", "Send a PO to a vendor. Edit vendor name, terms, and authorize signature image.", "06_Purchase_Order.html", "Open purchase order"],
       ["workassign", "08", "Assign work", "Managers assign project tasks; saving updates the shared Google project PPT pack.", "07_Work_Assign.html", "Open assign work"],
       ["workreport", "09", "My work", "Users submit assigned work with remarks for manager authorization.", "08_My_Work.html", "Open my work"],
-      ["projectpack", "10", "Project pack", "Management downloads/reviews the standard project documentation PPT.", "09_Project_Pack.html", "Open project pack"]
+      ["projectpack", "10", "Project pack", "Management downloads/reviews the standard project documentation PPT.", "09_Project_Pack.html", "Open project pack"],
+      ["executive", "13", "Executive", "Review operations and project progress.", "12_Executive.html", "Open executive"]
     ];
     var html = cards.filter(function (row) { return can(row[0], "view"); }).map(function (row) {
       return '<article class="demo-card"><div class="step">' + row[1] + "</div><h3>" + row[2] + "</h3><p>" + row[3] + '</p><a href="' + row[4] + '">' + row[5] + "</a></article>";
@@ -783,9 +888,67 @@
     if (modal) modal.hidden = true;
   }
 
+  var editForms_ = {
+    btnPlan: "workreport", btnEod: "workreport", btnDeclare: "workreport",
+    btnSubmitWork: "workreport", btnReviewDeclaration: "workassign", btnAuthorize: "workassign"
+  };
+
+  function applyEditAccess(root) {
+    var session = readSession();
+    var kind = pageName();
+    // The document picker is navigation, including when it lives inside a work form.
+    var controls = "#docForm input:not([readonly]):not([type=hidden]), #docForm textarea:not([readonly]), " +
+      "#docForm select:not(#existingDoc), #docForm button, [data-role-edit], #btnSave, #btnNew, #btnSyncPack, " +
+      Object.keys(editForms_).map(function (id) { return "#" + id; }).join(", ");
+    (root || document).querySelectorAll(controls).forEach(function (el) {
+      var form = editForms_[el.id] || el.getAttribute("data-role-edit") || kind;
+      if (!allowed_(session, form, "edit") || (el.id === "btnSyncPack" && !allowed_(session, "projectpack", "edit"))) {
+        if (!el.disabled) el.setAttribute("data-access-disabled", "");
+        el.disabled = true;
+      } else if (el.hasAttribute("data-access-disabled")) {
+        // Leave deadline, selection and in-flight locks owned by the page controller alone.
+        el.removeAttribute("data-access-disabled");
+        el.disabled = false;
+      }
+    });
+  }
+
+  function showAccessNotice_(bar) {
+    var notice = document.getElementById("accessNotice");
+    if (!notice) {
+      notice = document.createElement("div");
+      notice.id = "accessNotice";
+      notice.className = "access-notice noprint";
+      notice.setAttribute("role", "status");
+      bar.insertAdjacentElement("afterend", notice);
+      try {
+        var denied = sessionStorage.getItem("droneDoc.denied");
+        sessionStorage.removeItem("droneDoc.denied");
+        var tip = NAV_TIPS_[FORM_FILE_[denied]];
+        if (tip) notice.dataset.warning = "Access denied: your role cannot view " + tip.title + ". ";
+      } catch (err) { /* optional notice */ }
+    }
+    var message = notice.dataset.warning || "";
+    if (!can(pageName(), "edit")) {
+      message += "Read-only: you can view this page but cannot edit records. Ask your administrator for edit access.";
+    }
+    notice.textContent = message;
+    notice.hidden = !message;
+  }
+
+  function wrapTables_() {
+    document.querySelectorAll("table").forEach(function (table) {
+      if (table.parentElement.matches(".table-wrap, .table-scroll")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
+  }
+
   function decorateChrome() {
     var bar = document.querySelector(".toolbar");
-    if (!bar || pageName() === "login") return;
+    if (!bar || pageName() === "login" || !requireLogin()) return;
     var s = readSession();
     var cfg = global.DRONE_DOC_CONFIG || {};
 
@@ -810,6 +973,23 @@
       nav.setAttribute("aria-label", "Forms");
       bar.insertBefore(nav, bar.firstChild);
     }
+    var menu = bar.querySelector(".toolbar-menu");
+    if (!menu) {
+      menu = document.createElement("button");
+      menu.type = "button";
+      menu.className = "toolbar-menu";
+      nav.id = nav.id || "formsNav";
+      menu.setAttribute("aria-controls", nav.id);
+      menu.setAttribute("aria-expanded", "false");
+      nav.addEventListener("mouseover", positionTip_);
+      nav.addEventListener("focusin", positionTip_);
+      menu.addEventListener("click", function () {
+        menu.setAttribute("aria-expanded", menu.getAttribute("aria-expanded") === "true" ? "false" : "true");
+      });
+      bar.insertBefore(menu, nav);
+    }
+    var current = NAV_TIPS_[FORM_FILE_[pageName()]];
+    menu.textContent = "Forms · " + (current ? current.title : "Menu");
     var actions = bar.querySelector(".toolbar-actions");
     if (!actions) {
       actions = document.createElement("div");
@@ -819,7 +999,7 @@
 
     /* Move existing nav links into tab strip; buttons/status into actions */
     Array.prototype.slice.call(bar.children).forEach(function (child) {
-      if (child === nav || child === actions) return;
+      if (child === menu || child === nav || child === actions) return;
       if (child.tagName === "A") nav.appendChild(child);
       else actions.appendChild(child);
     });
@@ -848,6 +1028,7 @@
     ensureNavLink("09_Project_Pack.html", "navProjectPack", "Project pack", "projectpack");
     ensureNavLink("10_HR_Supervision.html", "navHr", "HR supervision", "hrview");
     ensureNavLink("11_Org_Structure.html", "navOrg", "Team structure", "orgchart");
+    ensureNavLink("12_Executive.html", "navExecutive", "Executive", "executive");
 
     /* Hide tabs the signed-in role cannot view (FormAccess CanView = 0). */
     Array.prototype.slice.call(nav.querySelectorAll("a[href]")).forEach(function (link) {
@@ -855,6 +1036,7 @@
       var file = (link.getAttribute("href") || "").split("?")[0];
       var form = PAGE_FORM_[file];
       if (form && !can(form, "view")) link.remove();
+      else if (form === pageName()) link.setAttribute("aria-current", "page");
     });
 
     var demo = document.getElementById("navDemo");
@@ -904,6 +1086,7 @@
       out.id = "btnLogout";
       out.textContent = "Log out";
       out.addEventListener("click", function () {
+        cloudRequest_("logout", {}).catch(function () { /* Always sign out locally, even offline. */ });
         clearSession();
         location.href = loginHref();
       });
@@ -918,24 +1101,23 @@
     }
 
     var save = document.getElementById("btnSave");
-    if (save) {
-      save.classList.add("save-btn");
-      var kind = pageName();
-      var editable = can(kind, "edit");
-      if (kind === "enquiry" || kind === "requisition" || kind === "pass" || kind === "store" || kind === "print3d" || kind === "purchase" || kind === "workassign" || kind === "workreport" || kind === "projectpack" || kind === "hrview" || kind === "orgchart") {
-        save.disabled = !editable;
-        if (!editable) save.title = "Your role can view this form but cannot save changes.";
-      }
-    }
-
-    document.querySelectorAll("[data-role-edit]").forEach(function (el) {
-      var form = el.getAttribute("data-role-edit");
-      if (!can(form, "edit")) el.setAttribute("disabled", "disabled");
-    });
+    if (save) save.classList.add("save-btn");
+    showAccessNotice_(bar);
+    applyEditAccess();
+    wrapTables_();
 
     document.querySelectorAll(".page .section, .dash-card, .dash .section").forEach(function (el) {
       el.classList.add("tile-glow");
     });
+  }
+
+  if (pageName() === "login") {
+    try {
+      if (sessionStorage.getItem("droneDoc.denied")) {
+        sessionStorage.removeItem("droneDoc.denied");
+        document.getElementById("err").textContent = "No pages are enabled for this account. Ask your administrator to check FormAccess.";
+      }
+    } catch (err) { /* optional notice */ }
   }
 
   global.DroneAuth = {
@@ -943,6 +1125,11 @@
     readSession: readSession,
     writeSession: writeSession,
     clearSession: clearSession,
+    clearBootCache: clearBootCache,
+    applySession: applySession,
+    applyEditAccess: applyEditAccess,
+    bootstrap: bootstrap,
+    cloudRequest: cloudRequest_,
     token: token,
     user: user,
     roleOf: roleOf,
