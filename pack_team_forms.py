@@ -1,4 +1,4 @@
-"""Copy only the user-facing HTML + assets into AMOS_Team_Forms for sharing."""
+"""Refresh the private admin script and build a separate HTML-only team distribution."""
 
 from __future__ import annotations
 
@@ -23,12 +23,15 @@ HTML = [
     "09_Project_Pack.html",
     "10_HR_Supervision.html",
     "11_Org_Structure.html",
+    "12_Executive.html",
 ]
 
 ASSET_FILES = [
     "auth.js",
     "cloud-config.js",
     "dashboard.js",
+    "executive.js",
+    "executive.css",
     "work.js",
     "hr.js",
     "org.js",
@@ -45,6 +48,9 @@ ASSET_FILES = [
 
 
 def main() -> None:
+    admin = ROOT / "AMOS_Admin"
+    admin.mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "GoogleAppsScript.gs", admin / "GoogleAppsScript.gs")
     ASSETS.mkdir(parents=True, exist_ok=True)
     for name in HTML:
         src = ROOT / name
